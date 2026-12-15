@@ -27,5 +27,12 @@ window['cordova'].InstallApp.InstallApp(apkfile, ret => {
         },
             error => {
                 console.log(error);
-            }); 
+            });
 ```
+
+On Android 7 and later, pass an absolute `file://` APK path or a `content://` URI. The plugin
+uses `FileProvider` to expose local APK files to the system package installer. The downloaded
+APK must be a complete, valid APK file.
+
+On Android 8 and later, the app must have permission to install unknown apps. The plugin opens
+the system setting automatically when this permission is missing.

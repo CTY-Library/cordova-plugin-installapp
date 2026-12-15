@@ -8,6 +8,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import android.content.Intent;
+import android.content.ClipData;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -41,11 +42,11 @@ public class InstallApp extends CordovaPlugin {
     }
 
     private String normalizeApkPath(String path, String applicationId) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N
-                || path.startsWith("content://")) {
-            if (path.startsWith("file://")) {
-                return Uri.parse(path).getPath();
-            }
+        if (path == null || path.length() == 0) {
+            return path;
+        }
+
+        if (path.startsWith("content://")) {
             return path;
         }
 
@@ -56,7 +57,11 @@ public class InstallApp extends CordovaPlugin {
             filePath = path;
         }
 
-        if (filePath != null) {
+        if (filePath == null) {
+            return path;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             Uri uri = FileProvider.getUriForFile(
                     cordova.getActivity(),
                     applicationId + ".provider",
@@ -64,15 +69,21 @@ public class InstallApp extends CordovaPlugin {
             LOG.d(LOG_TAG, "FileProvider URI: " + uri);
             return uri.toString();
         }
-        return path;
+        return Uri.fromFile(new File(filePath)).toString();
     }
 
     private void install(String path, CallbackContext callbackContext) {
         try {
+            if (path == null || path.length() == 0) {
+                throw new IllegalArgumentException("APK path is empty");
+            }
+
+            Uri uri = Uri.parse(path);
             Intent intent = new Intent(Intent.ACTION_VIEW);
             // 必须设置 Type 为 apk 类型
-            intent.setDataAndType(Uri.parse(path), "application/vnd.android.package-archive");
+            intent.setDataAndType(uri, "application/vnd.android.package-archive");
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            intent.setClipData(ClipData.newRawUri("APK", uri));
             
             // Android 7.0 以上必须添加临时授权
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
