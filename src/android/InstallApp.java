@@ -16,6 +16,10 @@ import android.provider.Settings;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 
 public class InstallApp extends CordovaPlugin {
     private static final String LOG_TAG = "InstallApp";
@@ -32,10 +36,15 @@ public class InstallApp extends CordovaPlugin {
         }
         
         if ("Install".equals(action)) {
-            String path = args.getString(0);
-            path = normalizeApkPath(path, applicationId);
-            this._path = path;
-            this.install(path, callbackContext);
+            try {
+                String path = args.getString(0);
+                path = normalizeApkPath(path, applicationId);
+                this._path = path;
+                this.install(path, callbackContext);
+            } catch (Exception e) {
+                LOG.e(LOG_TAG, "Prepare failed: " + e.toString());
+                callbackContext.error(e.getMessage() != null ? e.getMessage() : e.toString());
+            }
             return true;
         }
         return false;
@@ -46,30 +55,84 @@ public class InstallApp extends CordovaPlugin {
             return path;
         }
 
-        if (path.startsWith("content://")) {
-            return path;
-        }
+        try {
+            Uri sourceUri = Uri.parse(path);
+            File sourceFile = null;
 
-        String filePath = null;
-        if (path.startsWith("file://")) {
-            filePath = Uri.parse(path).getPath();
-        } else if (path.startsWith("/")) {
-            filePath = path;
-        }
+            if ("file".equals(sourceUri.getScheme())) {
+                sourceFile = new File(sourceUri.getPath());
+            } else if (sourceUri.getScheme() == null || sourceUri.getScheme().length() == 0) {
+                sourceFile = new File(path);
+            }
 
-        if (filePath == null) {
-            return path;
-        }
+            File installDir = new File(cordova.getActivity().getCacheDir(), "apk-installer");
+            if (!installDir.exists() && !installDir.mkdirs()) {
+                throw new IllegalArgumentException("Cannot create APK cache directory");
+            }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            Uri uri = FileProvider.getUriForFile(
-                    cordova.getActivity(),
-                    applicationId + ".provider",
-                    new File(filePath));
-            LOG.d(LOG_TAG, "FileProvider URI: " + uri);
-            return uri.toString();
+            File installFile = new File(installDir, "install.apk");
+            File tempFile = new File(installDir, "install.apk.tmp");
+            if (tempFile.exists()) {
+                tempFile.delete();
+            }
+
+            InputStream input = null;
+            if (sourceFile != null) {
+                if (!sourceFile.exists() || !sourceFile.isFile()) {
+                    throw new IllegalArgumentException("APK file does not exist: " + path);
+                }
+                if (sourceFile.length() == 0) {
+                    throw new IllegalArgumentException("APK file is empty: " + path);
+                }
+                input = new FileInputStream(sourceFile);
+            } else if ("content".equals(sourceUri.getScheme())) {
+                input = cordova.getActivity().getContentResolver().openInputStream(sourceUri);
+                if (input == null) {
+                    throw new IllegalArgumentException("Cannot open APK URI: " + path);
+                }
+            } else {
+                throw new IllegalArgumentException("Unsupported APK URI: " + path);
+            }
+
+            OutputStream output = null;
+            try {
+                output = new FileOutputStream(tempFile);
+                byte[] buffer = new byte[8192];
+                int count;
+                long size = 0;
+                while ((count = input.read(buffer)) != -1) {
+                    output.write(buffer, 0, count);
+                    size += count;
+                }
+                output.flush();
+                if (size == 0) {
+                    throw new IllegalArgumentException("Downloaded APK is empty");
+                }
+            } finally {
+                output.close();
+                input.close();
+            }
+
+            if (installFile.exists() && !installFile.delete()) {
+                throw new IllegalArgumentException("Cannot replace cached APK");
+            }
+            if (!tempFile.renameTo(installFile)) {
+                throw new IllegalArgumentException("Cannot finalize cached APK");
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                Uri uri = FileProvider.getUriForFile(
+                        cordova.getActivity(),
+                        applicationId + ".provider",
+                        installFile);
+                LOG.d(LOG_TAG, "Prepared APK URI: " + uri);
+                return uri.toString();
+            }
+            return Uri.fromFile(installFile).toString();
+        } catch (Exception e) {
+            LOG.e(LOG_TAG, "Cannot prepare APK: " + e.toString());
+            throw new IllegalArgumentException(e.getMessage() != null ? e.getMessage() : e.toString());
         }
-        return Uri.fromFile(new File(filePath)).toString();
     }
 
     private void install(String path, CallbackContext callbackContext) {
