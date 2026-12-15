@@ -1,6 +1,5 @@
 package com.cty.cordova.appinstaller;
 
-import org.apache.cordova.BuildHelper;
 import org.apache.cordova.CallbackContext;
 import org.apache.cordova.CordovaPlugin;
 import org.apache.cordova.LOG;
@@ -8,6 +7,7 @@ import org.json.JSONArray;
 import org.json.JSONException;
 
 import android.content.Intent;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
@@ -20,30 +20,28 @@ import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 
 public class InstallApp extends CordovaPlugin {
+    // Android identifies providers by component class, even with distinct authorities.
+    public static final class ApkProvider extends FileProvider {}
+
     private static final String LOG_TAG = "InstallApp";
     private CallbackContext _callbackContext = null;
     private String _path = "";
     
     @Override
     public boolean execute(String action, JSONArray args, CallbackContext callbackContext) throws JSONException {
-        this._callbackContext = callbackContext;
-        String applicationId = (String) BuildHelper.getBuildConfigValue(cordova.getActivity(), "APPLICATION_ID");
-        applicationId = preferences.getString("applicationId", applicationId);
-        if (applicationId == null || applicationId.length() == 0) {
-            applicationId = cordova.getActivity().getPackageName();
-        }
-        
         if ("Install".equals(action)) {
             try {
                 String path = args.getString(0);
-                path = normalizeApkPath(path, applicationId);
+                path = normalizeApkPath(path);
+                this._callbackContext = callbackContext;
                 this._path = path;
                 this.install(path, callbackContext);
-            } catch (Exception e) {
+            } catch (IOException | IllegalArgumentException | SecurityException e) {
                 LOG.e(LOG_TAG, "Prepare failed: " + e.toString());
                 callbackContext.error(e.getMessage() != null ? e.getMessage() : e.toString());
             }
@@ -52,11 +50,16 @@ public class InstallApp extends CordovaPlugin {
         return false;
     }
 
-    private String normalizeApkPath(String path, String applicationId) {
+    private String normalizeApkPath(String path) throws IOException {
         if (path == null || path.length() == 0) {
             return path;
         }
 
+        File installDir = new File(cordova.getActivity().getCacheDir(), "apk-installer");
+        if (!installDir.isDirectory() && !installDir.mkdirs()) {
+            throw new IOException("Cannot create APK cache directory");
+        }
+        File tempFile = File.createTempFile("install-", ".tmp", installDir);
         try {
             Uri sourceUri = Uri.parse(path);
             File sourceFile = null;
@@ -67,18 +70,8 @@ public class InstallApp extends CordovaPlugin {
                 sourceFile = new File(path);
             }
 
-            File installDir = new File(cordova.getActivity().getCacheDir(), "apk-installer");
-            if (!installDir.exists() && !installDir.mkdirs()) {
-                throw new IllegalArgumentException("Cannot create APK cache directory");
-            }
-
             File installFile = new File(installDir, "install.apk");
-            File tempFile = new File(installDir, "install.apk.tmp");
-            if (tempFile.exists()) {
-                tempFile.delete();
-            }
-
-            InputStream input = null;
+            InputStream input;
             if (sourceFile != null) {
                 if (!sourceFile.exists() || !sourceFile.isFile()) {
                     throw new IllegalArgumentException("APK file does not exist: " + path);
@@ -96,13 +89,11 @@ public class InstallApp extends CordovaPlugin {
                 throw new IllegalArgumentException("Unsupported APK URI: " + path);
             }
 
-            OutputStream output = null;
-            try {
-                output = new FileOutputStream(tempFile);
+            try (InputStream source = input; OutputStream output = new FileOutputStream(tempFile)) {
                 byte[] buffer = new byte[8192];
                 int count;
                 long size = 0;
-                while ((count = input.read(buffer)) != -1) {
+                while ((count = source.read(buffer)) != -1) {
                     output.write(buffer, 0, count);
                     size += count;
                 }
@@ -110,9 +101,6 @@ public class InstallApp extends CordovaPlugin {
                 if (size == 0) {
                     throw new IllegalArgumentException("Downloaded APK is empty");
                 }
-            } finally {
-                output.close();
-                input.close();
             }
 
             if (installFile.exists() && !installFile.delete()) {
@@ -132,18 +120,16 @@ public class InstallApp extends CordovaPlugin {
             }
             LOG.d(LOG_TAG, "Validated APK package: " + packageInfo.packageName);
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                Uri uri = FileProvider.getUriForFile(
-                        cordova.getActivity(),
-                        applicationId + ".provider",
-                        installFile);
-                LOG.d(LOG_TAG, "Prepared APK URI: " + uri);
-                return uri.toString();
+            Uri uri = FileProvider.getUriForFile(
+                    cordova.getActivity(),
+                    cordova.getActivity().getPackageName() + ".provider",
+                    installFile);
+            LOG.d(LOG_TAG, "Prepared APK URI: " + uri);
+            return uri.toString();
+        } finally {
+            if (tempFile.exists() && !tempFile.delete()) {
+                LOG.w(LOG_TAG, "Cannot remove temporary APK");
             }
-            return Uri.fromFile(installFile).toString();
-        } catch (Exception e) {
-            LOG.e(LOG_TAG, "Cannot prepare APK: " + e.toString());
-            throw new IllegalArgumentException(e.getMessage() != null ? e.getMessage() : e.toString());
         }
     }
 
@@ -160,11 +146,7 @@ public class InstallApp extends CordovaPlugin {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             intent.setClipData(ClipData.newRawUri("APK", uri));
             
-            // Android 7.0 以上必须添加临时授权
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-                intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            }
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 
             // Android 8.0 及以上需要检查安装未知来源应用权限
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -177,7 +159,7 @@ public class InstallApp extends CordovaPlugin {
             
             cordova.getActivity().startActivity(intent);
             callbackContext.success(path);
-        } catch (Exception e) {
+        } catch (ActivityNotFoundException | IllegalArgumentException | SecurityException e) {
             LOG.e(LOG_TAG, "Install failed: " + e.toString());
             callbackContext.error(e.toString());
         }
@@ -207,11 +189,11 @@ public class InstallApp extends CordovaPlugin {
         try {
             intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     Uri.parse("package:" + packageName));
-            cordova.getActivity().startActivityForResult(intent, 1219);
-        } catch (Exception e) {
+            cordova.startActivityForResult(this, intent, 1219);
+        } catch (ActivityNotFoundException e) {
             intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.parse("package:" + packageName));
-            cordova.getActivity().startActivityForResult(intent, 1219);
+            cordova.startActivityForResult(this, intent, 1219);
         }
     } 
 }

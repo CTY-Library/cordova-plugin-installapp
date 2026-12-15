@@ -18,7 +18,7 @@
         </config-file>
         <config-file target="AndroidManifest.xml" parent="application">
           <provider
-              android:name="androidx.core.content.FileProvider"
+              android:name="com.cty.cordova.appinstaller.InstallApp$ApkProvider"
               android:authorities="${applicationId}.provider"
               android:exported="false"
               android:grantUriPermissions="true" >
