@@ -4,21 +4,14 @@ import org.apache.cordova.BuildHelper;
 import org.apache.cordova.CallbackContext;
 import org.apache.cordova.CordovaPlugin;
 import org.apache.cordova.LOG;
-import org.apache.cordova.PermissionHelper;
-import org.apache.cordova.PluginResult;
 import org.json.JSONArray;
 import org.json.JSONException;
 
-import android.Manifest;
-import android.content.pm.PackageManager;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
-import android.widget.Toast;
 
-import androidx.core.app.ActivityCompat;
-import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
@@ -33,25 +26,45 @@ public class InstallApp extends CordovaPlugin {
         this._callbackContext = callbackContext;
         String applicationId = (String) BuildHelper.getBuildConfigValue(cordova.getActivity(), "APPLICATION_ID");
         applicationId = preferences.getString("applicationId", applicationId);
+        if (applicationId == null || applicationId.length() == 0) {
+            applicationId = cordova.getActivity().getPackageName();
+        }
         
         if ("Install".equals(action)) {
             String path = args.getString(0);
-            
-            // 处理 file:// 路径，转换为 content:// 路径 (适配 Android 7.0+)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && path.startsWith("file://")) {
-                path = path.substring(7);
-                // 兼容部分中文路径或特殊字符路径
-                Uri url = FileProvider.getUriForFile(cordova.getActivity(),
-                        applicationId + ".provider",
-                        new File(path));
-                path = url.toString();
-                LOG.d(LOG_TAG, "FileProvider URI: " + path);
-            }
+            path = normalizeApkPath(path, applicationId);
             this._path = path;
             this.install(path, callbackContext);
             return true;
         }
         return false;
+    }
+
+    private String normalizeApkPath(String path, String applicationId) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N
+                || path.startsWith("content://")) {
+            if (path.startsWith("file://")) {
+                return Uri.parse(path).getPath();
+            }
+            return path;
+        }
+
+        String filePath = null;
+        if (path.startsWith("file://")) {
+            filePath = Uri.parse(path).getPath();
+        } else if (path.startsWith("/")) {
+            filePath = path;
+        }
+
+        if (filePath != null) {
+            Uri uri = FileProvider.getUriForFile(
+                    cordova.getActivity(),
+                    applicationId + ".provider",
+                    new File(filePath));
+            LOG.d(LOG_TAG, "FileProvider URI: " + uri);
+            return uri.toString();
+        }
+        return path;
     }
 
     private void install(String path, CallbackContext callbackContext) {
@@ -69,24 +82,10 @@ public class InstallApp extends CordovaPlugin {
 
             // Android 8.0 及以上需要检查安装未知来源应用权限
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                // 【修复】这里逻辑之前写反了，GRANTED 代表已授权
-                boolean hasInstallPermission = ContextCompat.checkSelfPermission(
-                        cordova.getActivity(), Manifest.permission.REQUEST_INSTALL_PACKAGES) == PackageManager.PERMISSION_GRANTED;
-                
-                if (!hasInstallPermission) {
-                    LOG.d(LOG_TAG, "Need to request INSTALL_PACKAGES permission");
-                    if (ActivityCompat.shouldShowRequestPermissionRationale(cordova.getActivity(),
-                            Manifest.permission.REQUEST_INSTALL_PACKAGES)) {
-                        // 用户拒绝了权限
-                        LOG.d(LOG_TAG, "Permission Denied");
-                        startInstallPermissionSettingActivity();
-                        callbackContext.error("permission denied");
-                        return;
-                    } else {
-                        // 申请权限
-                        PermissionHelper.requestPermission(this, 1218, Manifest.permission.REQUEST_INSTALL_PACKAGES);
-                        return;
-                    }
+                if (!cordova.getActivity().getPackageManager().canRequestPackageInstalls()) {
+                    LOG.d(LOG_TAG, "Need to enable unknown sources for this app");
+                    startInstallPermissionSettingActivity();
+                    return;
                 }
             }
             
@@ -99,17 +98,17 @@ public class InstallApp extends CordovaPlugin {
     }
    
     @Override
-    public void onRequestPermissionResult(int requestCode, String permissions[], int[] grantResults) throws JSONException {
-        switch (requestCode) {
-            case 1218: {
-                if (grantResults.length == 0 || grantResults[0] != PackageManager.PERMISSION_GRANTED) {
-                    _callbackContext.error("permission denied");
-                    LOG.d(LOG_TAG, "permission denied");
-                } else {
-                    install(_path, _callbackContext);
-                }
-                return;
-            }
+    public void onActivityResult(int requestCode, int resultCode, Intent intent) {
+        if (requestCode != 1219 || _callbackContext == null) {
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && cordova.getActivity().getPackageManager().canRequestPackageInstalls()) {
+            install(_path, _callbackContext);
+        } else {
+            LOG.d(LOG_TAG, "permission denied");
+            _callbackContext.error("permission denied");
         }
     }
     
@@ -117,8 +116,16 @@ public class InstallApp extends CordovaPlugin {
     * 跳转到设置-允许安装未知来源-页面 
     */  
     private void startInstallPermissionSettingActivity() {  
-        Intent intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES);
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        cordova.getActivity().startActivity(intent);  
+        Intent intent;
+        String packageName = cordova.getActivity().getPackageName();
+        try {
+            intent = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + packageName));
+            cordova.getActivity().startActivityForResult(intent, 1219);
+        } catch (Exception e) {
+            intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                    Uri.parse("package:" + packageName));
+            cordova.getActivity().startActivityForResult(intent, 1219);
+        }
     } 
 }
