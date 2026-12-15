@@ -9,6 +9,8 @@ import org.json.JSONException;
 
 import android.content.Intent;
 import android.content.ClipData;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -119,6 +121,16 @@ public class InstallApp extends CordovaPlugin {
             if (!tempFile.renameTo(installFile)) {
                 throw new IllegalArgumentException("Cannot finalize cached APK");
             }
+
+            PackageManager packageManager = cordova.getActivity().getPackageManager();
+            PackageInfo packageInfo = packageManager.getPackageArchiveInfo(
+                    installFile.getAbsolutePath(),
+                    PackageManager.GET_META_DATA);
+            if (packageInfo == null) {
+                throw new IllegalArgumentException(
+                        "Downloaded file is not a valid APK (" + installFile.length() + " bytes)");
+            }
+            LOG.d(LOG_TAG, "Validated APK package: " + packageInfo.packageName);
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 Uri uri = FileProvider.getUriForFile(
